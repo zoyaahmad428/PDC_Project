@@ -1,6 +1,6 @@
 # Experiment Plan
 
-What we run, on which data, and what we report. Owners: grid runner and plots, Member 2; perf and stress studies, Zoya (see [`WORKPLAN.md`](WORKPLAN.md)).
+What we run, on which data, and what we report. Member 2 writes the download, grid and plot scripts; **Zoya runs every final experiment on her laptop** (native Ubuntu, 12 GB RAM) so all numbers come from one machine. See [`WORKPLAN.md`](WORKPLAN.md) Section 1a.
 
 ## 1. Datasets (two)
 
