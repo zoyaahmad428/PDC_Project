@@ -6,11 +6,11 @@ What we run, on which data, and what we report. Member 2 writes the download, gr
 
 | | Dataset 1 | Dataset 2 |
 |---|---|---|
-| Source | **SuiteSparse Matrix Collection** (the source used by the paper), https://sparse.tamu.edu | **SNAP, Stanford Large Network Dataset Collection**, https://snap.stanford.edu/data |
-| Graph | `road_usa` (DIMACS10 group) | `soc-LiveJournal1` |
+| Source | **SuiteSparse Matrix Collection** (the source used by the paper), https://sparse.tamu.edu | **SuiteSparse Matrix Collection, SNAP group** (originally from SNAP, Stanford), https://sparse.tamu.edu/MM/SNAP/soc-LiveJournal1.tar.gz |
+| Graph | `road_usa` (DIMACS10 group) | `soc-LiveJournal1` (SNAP group) |
 | Kind | US road network: very regular, max degree 9 | Social network: power-law, a few vertices with huge degree |
 | Size in the paper's Table 1 | 23,947,347 vertices, 57,708,624 nonzeros | 4,847,571 vertices, 68,993,773 nonzeros |
-| File format | Matrix Market (`.mtx`) | Edge list (`.txt`, `#` comment lines, directed pairs) |
+| File format | Matrix Market (`.mtx`) | Matrix Market (`.mtx`) |
 | Why | The easy case: few conflicts, good balance | The hard case: many conflicts around hubs, load imbalance between ranks and threads |
 
 We report n and m as computed by **our own loader** after symmetrizing and removing self-loops and duplicates.
