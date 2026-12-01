@@ -1,0 +1,9 @@
+%%MatrixMarket matrix coordinate pattern symmetric
+% P6: simple path on 6 vertices, 0-1-2-3-4-5 (ids shown 1-based below).
+% Max degree 2; a proper 2-coloring exists.
+6 6 5
+1 2
+2 3
+3 4
+4 5
+5 6

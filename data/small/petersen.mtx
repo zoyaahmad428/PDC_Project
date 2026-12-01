@@ -1,0 +1,21 @@
+%%MatrixMarket matrix coordinate pattern symmetric
+% Petersen graph: 10 vertices, 15 edges, every vertex has degree 3.
+% Layout (0-based ids): outer 5-cycle 0-1-2-3-4, inner pentagram on 5..9,
+% spokes i--(i+5). Inner edges: 5-7, 7-9, 9-6, 6-8, 8-5. Chromatic number 3.
+% Entries below are 1-based (vertex k is written as k+1).
+10 10 15
+1 2
+2 3
+3 4
+4 5
+5 1
+1 6
+2 7
+3 8
+4 9
+5 10
+6 8
+8 10
+7 10
+7 9
+6 9
