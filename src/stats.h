@@ -26,8 +26,10 @@ struct Stats {
 
     // ---- Local engine synchronization counters (engines) ----
     // retries: times a vertex withdrew its color and was colored again
-    // waits:   spin-wait iterations (ColorAtomic: neighbour u > v holds
-    //          TENTATIVE(k)); ColorLock may count lock waits here
+    // waits:   times a thread had to wait for another one. ColorAtomic: one
+    //          per (v, u) pair where neighbour u > v holds TENTATIVE(k),
+    //          however long the spin lasts (the spin count depends on the OS
+    //          scheduler, not the algorithm). ColorLock may count lock waits.
     // critical_total: sum over all coloring attempts of the critical-set size
     std::int64_t retries        = 0;
     std::int64_t waits          = 0;
