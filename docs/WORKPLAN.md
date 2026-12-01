@@ -1,145 +1,186 @@
-# Work Plan and Task Division
+# Work Plan and Task Division (v2: hybrid MPI + OpenMP)
 
 CS3006 PDC semester project: Paper #17 (ColorTM / BalColorTM). Final submission due **Friday 4 December 2026**.
 
-Two members, each owning half the code. Every PR is reviewed by the other member, so both of us can explain any file at the demo.
+> **What changed from v1 (1 Dec):** the experiments must now run on a grid of **1, 2, 4, 8, 16 MPI processes x 1, 2, 4, 8 OpenMP threads**, on **two datasets**. The proposal treated MPI as out of scope, so this plan adds a **distributed layer**: each MPI rank colors its part of the graph with our shared-memory engines (ColorAtomic, ColorLock, IterSolve), and the ranks fix conflicts on edges between ranks by exchanging boundary colors. The full experiment specification is in [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md).
+
+---
+
+## 0. Overview
+
+### What we are building
+
+```
+                    +--------------------------------------------+
+  graph file  --->  |  rank 0 .. rank P-1 (MPI, one block each)  |
+                    |   +--------------------------------------+ |
+                    |   | local engine with T OpenMP threads:  | |
+                    |   |  ColorAtomic / ColorLock / IterSolve | |
+                    |   +--------------------------------------+ |
+                    |   boundary-color exchange + conflict fix   |
+                    +--------------------------------------------+
+                                       |
+                             validator, CSV results
+```
+
+- **Inside a rank (shared memory):** the paper's ideas. Speculate, check only critical neighbours, retry eagerly. This is where our ColorAtomic contribution lives.
+- **Between ranks (distributed memory):** ranks cannot read each other's memory, so cross-rank conflicts are handled in rounds, as in Boman et al. 2005 (the distributed algorithm IterSolve came from). Color, exchange boundary colors, the endpoint with the larger global id recolors, repeat until there are no conflicts.
+
+### Who owns what
 
 | | Member A: Zoya Ahmad (23i-0805) | Member B: [Member 2 Name] ([Roll No.]) |
 |---|---|---|
-| **Owns** | Graph core and the **new algorithms** (our contribution) | **Baselines, testing and experiments** |
-| Code | Graph loader + CSR, Greedy, ColorAtomic, BalColorAtomic, bitset + dynamic-schedule variants, sync counters | Validator, hand-checkable test graphs, CLI driver, IterSolve, ColorLock, CLU, stress tests, experiment + plot scripts |
-| Report | Paper summary, design of ColorAtomic / BalColorAtomic, correctness argument | Experimental setup, results, bottleneck analysis, README |
-| Slides / demo | Paper, contribution, protocol | Correctness evidence, results, live run |
+| **Role** | Graph data and the **shared-memory engines** (our contribution) | The **distributed MPI layer**, baselines and the **experiment pipeline** |
+| **Code** | Loaders (SuiteSparse `.mtx`, SNAP edge list), CSR, binary cache, partitioning + ghost/boundary lists, Greedy, ColorAtomic, BalColorAtomic, sync counters | MPI driver (rounds, boundary exchange, conflict resolution, termination), IterSolve, ColorLock, CLU, validator, test graphs, CLI |
+| **Experiments** | `perf stat` cache-miss study, retry/wait statistics, stress tests of ColorAtomic | Grid runner script, dataset download, plotting |
+| **Report** | Paper summary, local-engine design, ColorAtomic correctness argument | Distributed design, experimental setup, results and bottleneck analysis, README |
+| **Slides / demo** | Paper, contribution, protocol | Distributed layer, results, live run |
+
+The split is balanced so each person owns one big piece (Zoya: ColorAtomic; Member 2: the MPI layer) plus smaller supporting pieces.
 
 ---
 
-## 1. Task list
+## 1. Schedule and task list
 
-Tick a box when the task is merged into `main`. "Depends on" means do not start until that task is merged.
+Tick a box when the task is merged into `main`. **Depends on** means do not start until that task is merged; until then, code against the interfaces in Section 3.
 
-### Day 1: Mon 30 Nov (foundation)
+### Day 1: Tue 1 Dec, evening (foundation, both in parallel)
 
 | ID | Owner | Task | Depends on | Done when |
 |---|---|---|---|---|
-| A1 | Zoya | Matrix Market (`.mtx`) loader: read, symmetrize, drop self-loops, build CSR | none | Loads a test `.mtx` and prints n, m, max/avg degree |
-| A2 | Zoya | Binary CSR cache (save/load) so loading is excluded from timing | A1 | Second load reads the cache |
-| A3 | Zoya | Sequential **Greedy** (first-fit) | A1 | Valid on all test graphs |
-| B1 | Member 2 | **Validator** (every vertex colored, no conflicting edge, colors <= max degree + 1) and color-class statistics (count, RSD of class sizes) | none | Catches a hand-made invalid coloring |
-| B2 | Member 2 | Hand-checkable test graphs in `data/small/`: P6, C5, star K1,5, K3,3, K5, Petersen, 8-vertex example; expected Greedy colors noted in `data/small/README.md` | none | Files committed with expected results |
-| B3 | Member 2 | CLI driver `main`: `--graph`, `--algo`, `--threads`, `--reps`, `--schedule`; prints CSV line (see Section 3) | A1 | Runs Greedy end-to-end |
+| A1 | Zoya | Loaders: SuiteSparse Matrix Market (`.mtx`) **and** SNAP edge list (`.txt`, `#` comments). Both: symmetrize, drop self-loops and duplicates, relabel to 0..n-1, build CSR | none | Prints n, m, max/avg degree for both formats |
+| A2 | Zoya | Binary CSR file (header + offsets + adj) so loading is outside timing, and **any rank can read only its own slice** | A1 | Rank r reads vertices [lo, hi) without loading the whole graph |
+| A3 | Zoya | `stats.h`: shared counters struct (fields in Section 3) | none | Merged first thing, Day 1 |
+| B1 | Member 2 | Validator: every vertex colored, no edge with equal colors, colors <= max degree + 1, color-class sizes and RSD | none | Catches a hand-made invalid coloring |
+| B2 | Member 2 | Hand-checkable graphs in `data/small/` (P6, C5, K1,5, K3,3, K5, Petersen, 8-vertex example) with expected Greedy colors in `data/small/README.md` | none | Committed |
+| B3 | Member 2 | `scripts/get_data.sh`: download road_usa (SuiteSparse) and soc-LiveJournal1 (SNAP) into `data/large/`, then convert both to binary CSR | A1 (for conversion) | Both `.csrbin` files exist |
 
 - [ ] A1  - [ ] A2  - [ ] A3  - [ ] B1  - [ ] B2  - [ ] B3
 
-### Day 2: Tue 1 Dec (parallel coloring)
+### Day 2: Wed 2 Dec (engines and distributed layer)
 
 | ID | Owner | Task | Depends on | Done when |
 |---|---|---|---|---|
-| A4 | Zoya | **ColorAtomic** (NONE / TENTATIVE / FINAL, seq_cst atomics, smaller-id wins, larger waits) with retry/wait counters | A3, B1 | Valid on all graphs; 1 thread output == Greedy |
-| B4 | Member 2 | **IterSolve** (speculate, detect, recolor; OpenMP + barriers) | A1, B1 | Valid on all graphs, 1 to max threads |
-| B5 | Member 2 | **ColorLock** (per-vertex `omp_lock_t`, locks taken in increasing id order) | A1, B1 | Valid; 1 thread output == Greedy |
+| A4 | Zoya | Partitioning: 1D block split of vertices across P ranks; per rank, mark **interior** vertices (all neighbours local) and **boundary** vertices; build ghost lists (which remote vertices each rank needs, and which of its own vertices each other rank needs) | A2 | For P = 1..16 on the small graphs, ghost lists match a hand check |
+| A5 | Zoya | Sequential **Greedy** (reference, P = 1, T = 1) | A1 | Valid on all graphs |
+| A6 | Zoya | **ColorAtomic** local engine (NONE / TENTATIVE / FINAL, seq_cst, smaller id wins, larger waits; ghost colors are read-only and count as forbidden) with retry/wait counters | A3, A5 | Valid; with T = 1 and P = 1 output == Greedy |
+| B4 | Member 2 | **MPI driver**: `MPI_Init_thread(FUNNELED)`, each rank loads its slice; loop: (1) local engine colors uncolored local vertices, (2) exchange boundary colors with `MPI_Alltoallv` (only the master thread calls MPI), (3) on every cut edge with equal colors the endpoint with the larger global id becomes uncolored, (4) `MPI_Allreduce` of the conflict count; stop at 0. Record rounds, comm time, compute time | A2, A4 (can start against a stub engine) | Valid colorings for P = 1..16 on small graphs |
+| B5 | Member 2 | **IterSolve** local engine | A3 | Valid at T = 1..8 |
+| B6 | Member 2 | **ColorLock** local engine (`omp_lock_t` per vertex, ordered acquisition) | A3 | Valid; T = 1 output == Greedy |
+| B7 | Member 2 | CLI `main`: `--graph --engine --threads --reps`, run with `mpirun -np P`; rank 0 prints one CSV line per run (Section 3) | B4 | Runs end-to-end on a small graph |
 
-- [ ] A4  - [ ] B4  - [ ] B5
+- [ ] A4  - [ ] A5  - [ ] A6  - [ ] B4  - [ ] B5  - [ ] B6  - [ ] B7
 
-### Day 3: Wed 2 Dec (balancing, optimizations, stress)
-
-| ID | Owner | Task | Depends on | Done when |
-|---|---|---|---|---|
-| A5 | Zoya | **BalColorAtomic** (same protocol + `omp atomic capture` slot reservation, never exceeds b) | A4 | Same #colors as input coloring, RSD drops, valid |
-| A6 | Zoya | ColorAtomic variants: bitset forbidden set (`__builtin_ctzll`); chunk-relative critical set for `schedule(dynamic)` | A4 | Both valid; selectable from CLI |
-| B6 | Member 2 | **CLU** balancing baseline | B1, A3 | Valid, same #colors as input |
-| B7 | Member 2 | Stress tests: 100 reps per graph at 1x and 2x hardware threads, dense random graphs and cliques; ThreadSanitizer build; deliberately broken protocol (no waiting) must be caught | A4, B5 | `scripts/stress.sh` passes; broken version fails |
-| B8 | Member 2 | `scripts/get_data.sh`: download the 6 SuiteSparse graphs + R-MAT generator | none | Graphs in `data/large/` (git-ignored) |
-
-- [ ] A5  - [ ] A6  - [ ] B6  - [ ] B7  - [ ] B8
-
-### Day 4: Thu 3 Dec (experiments)
+### Day 3: Thu 3 Dec (correctness, balancing, full runs)
 
 | ID | Owner | Task | Depends on | Done when |
 |---|---|---|---|---|
-| A7 | Zoya | `perf stat` LLC-miss runs (IterSolve vs ColorAtomic); retry/wait/critical-set statistics | A4, B4 | Raw output saved in `results/` |
-| B9 | Member 2 | `scripts/run_experiments.sh`: strong scaling 1..max threads, all variants, all graphs, 1 warm-up + 5 timed runs, CSV to `results/` | B3, B8 | One CSV with every run |
-| B10 | Member 2 | `scripts/plot.py`: speedup, efficiency, #colors, RSD plots + summary tables (median of 5) | B9 | PNGs in `results/plots/` |
+| A7 | Zoya | Stress tests: 100 reps per small/dense graph, all P x T on the grid, cliques; ThreadSanitizer build (P = 1); deliberately broken ColorAtomic (no waiting) must be caught | A6, B4 | `scripts/stress.sh` passes; broken version fails |
+| A8 | Zoya | **BalColorAtomic** (P = 1, T = 1,2,4,8; `omp atomic capture` slot reservation, never exceeds b) | A6 | Same #colors as input, RSD drops, valid |
+| B8 | Member 2 | **CLU** balancing baseline (P = 1, T = 1,2,4,8) | B1 | Valid, same #colors as input |
+| B9 | Member 2 | Distributed validation: after the final round each rank checks its local and cut edges; `MPI_Allreduce` of the error count; for small graphs also gather to rank 0 and run the full validator | B4, B1 | Every grid run reports `valid=1` |
+| B10 | Member 2 | `scripts/run_grid.sh`: the full grid from `EXPERIMENT_PLAN.md`, 1 warm-up + 5 timed runs, all CSV into `results/raw/` | B7, B3 | One CSV with every run; **start the long runs Thursday evening** |
+| A9 | Zoya | `perf stat` LLC-miss runs, P = 1 (IterSolve vs ColorLock vs ColorAtomic) and retry/wait statistics | A6, B5, B6 | Output in `results/perf/` |
 
-- [ ] A7  - [ ] B9  - [ ] B10
+- [ ] A7  - [ ] A8  - [ ] B8  - [ ] B9  - [ ] B10  - [ ] A9
 
-### Day 5: Fri 4 Dec (submission)
+### Day 4: Fri 4 Dec (analysis and submission)
 
 | ID | Owner | Task |
 |---|---|---|
-| R1 | Zoya | Report: problem & paper summary, scope, design + pseudocode, correctness argument |
-| R2 | Member 2 | Report: experimental setup, results, bottlenecks, limitations; README (build, run, reproduce) |
-| R3 | Both | Slides (5-7), AI-assistance disclosure, `demo-links`, ZIP `PDC_C_GroupXX.zip`, test that it compiles from a clean clone |
+| B11 | Member 2 | `scripts/plot.py`: speedup and efficiency heatmaps (P x T), time breakdown (compute vs communication), rounds, #colors; median of 5 |
+| R1 | Zoya | Report: problem and paper summary, scope (and the MPI scope change), local-engine design + pseudocode, correctness argument |
+| R2 | Member 2 | Report: distributed design, setup (CPU, RAM, OS, compiler, MPI version, flags), results, bottlenecks, limitations; README build/run/reproduce |
+| R3 | Both | 5-7 slides, AI disclosure, `demo-links`, ZIP `PDC_C_GroupXX.zip`, compile-test from a clean clone |
 
-- [ ] R1  - [ ] R2  - [ ] R3
+- [ ] B11  - [ ] R1  - [ ] R2  - [ ] R3
+
+### If we fall behind: what to cut, in this order
+
+1. Bitset and dynamic-scheduling variants (already removed from this plan; add back only if there is time).
+2. `perf stat` study (A9).
+3. BalColorAtomic and CLU (A8, B8): mention as future work.
+4. Reduce reps from 5 to 3.
+
+**Never cut:** Greedy, ColorAtomic, the MPI layer, the validator, the two datasets or the full P x T grid. These are the required parts.
 
 ---
 
-## 2. Repository layout and who touches what
+## 2. Repository layout and file ownership
 
 ```
-src/        C++ sources (see ownership table below)
-tests/      test drivers and stress tests                   (Member 2)
-scripts/    build, data download, experiments, plotting     (Member 2; A7 perf script: Zoya)
-data/small/ hand-checkable graphs, committed                (Member 2)
-data/large/ SuiteSparse graphs, git-ignored                 (downloaded by scripts/get_data.sh)
-results/    raw CSVs, perf output, plots                    (both)
-docs/       work plan, milestone 2 proposal and slides
-report/     final report source and PDF                     (both)
+src/        C++ sources (ownership below)
+tests/      stress tests and test drivers           (Zoya: stress; Member 2: validator tests)
+scripts/    get_data.sh, run_grid.sh, plot.py       (Member 2); stress.sh, perf.sh (Zoya)
+data/small/ hand-checkable graphs, committed        (Member 2)
+data/large/ road_usa, soc-LiveJournal1, git-ignored (downloaded by scripts/get_data.sh)
+results/    raw/ CSVs, perf/, plots/                (both)
+docs/       this plan, EXPERIMENT_PLAN.md, milestone 2 proposal and slides
+report/     final report                            (both)
 ```
 
 | File in `src/` | Owner |
 |---|---|
-| `graph.h`, `graph.cpp` (CSR, loader, cache) | Zoya |
+| `graph.h`, `graph.cpp` (loaders, CSR, binary file, slice reading) | Zoya |
+| `partition.h`, `partition.cpp` (block split, interior/boundary, ghost lists) | Zoya |
+| `stats.h` | Zoya |
 | `greedy.cpp` | Zoya |
-| `coloratomic.cpp` | Zoya |
+| `engine_coloratomic.cpp` | Zoya |
 | `balance_atomic.cpp` | Zoya |
+| `engine_colorlock.cpp` | Member 2 |
+| `engine_itersolve.cpp` | Member 2 |
+| `engines.h` (declarations of all engines) | Member 2 creates on Day 2; each owner adds their own line |
+| `distributed.h`, `distributed.cpp` (MPI rounds, exchange, conflicts) | Member 2 |
 | `validate.h`, `validate.cpp` | Member 2 |
-| `itersolve.cpp` | Member 2 |
-| `colorlock.cpp` | Member 2 |
 | `balance_clu.cpp` | Member 2 |
-| `main.cpp` (CLI driver) | Member 2 |
-| `stats.h` (shared counters struct) | Zoya writes it on Day 1, both use it |
+| `main.cpp` | Member 2 |
 
-Only the owner edits a file; the other member suggests changes in the PR review. This avoids merge conflicts.
+Only the owner edits a file; the other member suggests changes in the PR review.
 
 ---
 
-## 3. Shared interfaces (agree before Day 2)
+## 3. Shared interfaces (agree on Day 1, before writing engines)
 
-These are the contracts both members code against, so work can happen in parallel. Agree on them on Day 1 and do not change them without telling the other member.
+These contracts let both members work at the same time. Do not change one without telling the other.
 
-**Graph (CSR).** Undirected, symmetrized, no self-loops, 32-bit vertex ids.
-- `n`: number of vertices
-- `offsets`: size n+1; neighbours of v are `adj[offsets[v] .. offsets[v+1]-1]`
-- `adj`: size 2m (each undirected edge stored in both directions)
+**Global graph.** Undirected, symmetrized, no self-loops or duplicate edges, vertex ids 0..n-1 (32-bit). CSR: `offsets` (n+1 entries, 64-bit since m can exceed 2^31 entries in future graphs) and `adj` (2m entries, 32-bit).
 
-**Coloring.** A `std::vector<int>` of size n; color ids start at 0; `-1` means uncolored. Internal states (e.g. TENTATIVE flag bits) must never appear in the returned vector.
+**Binary CSR file** (written by A2, read by every rank): header {magic, n, 2m}, then `offsets`, then `adj`. Rank r computes its block [lo, hi) and seeks directly to `offsets[lo..hi]` and the matching part of `adj`.
 
-**Algorithm functions.** Every coloring algorithm takes the graph, the thread count and a stats object, and returns a coloring. Every balancing algorithm takes the graph, a valid coloring (modified in place), the thread count and a stats object. Each function times only its own kernel.
+**Local part on each rank** (built by A4): the global ids [lo, hi) it owns, its CSR rows with neighbour ids kept **global**, a flag per vertex (interior or boundary), the list of ghost vertices (remote neighbours) and, for each other rank, the list of local boundary vertices that rank needs.
 
-**Stats object** (filled by every algorithm): kernel time in ms, number of colors, retries, waits, total critical-set size, rounds (IterSolve only).
+**Color array on each rank.** Colors of local vertices plus a read-only copy of ghost colors. Color ids start at 0; `-1` = uncolored. Engine-internal states (TENTATIVE flag bits) must never leave the engine.
 
-**CSV output line** (one per timed run, written by `main`):
+**Local engine contract** (what Member 2's driver calls, what both members' engines implement): given the local part, the current color array (local + ghost), the list of local vertices to color this round, the thread count T and a stats object, the engine colors exactly those vertices so that there are **no conflicts among local vertices** and no conflict with any **already-colored** ghost. Conflicts with ghosts that change in the same round are the driver's job.
+
+**Conflict rule between ranks** (both sides must apply the same rule, so no message is needed): on a cut edge (u local, w ghost) with equal colors, the vertex with the **larger global id** becomes uncolored and is recolored next round.
+
+**Stats object** (`stats.h`): total time, compute time, communication time (ms); rounds; colors (global max + 1 via `MPI_Allreduce`); retries; waits; total critical-set size; cross-rank conflicts per round.
+
+**CSV line** (one per timed run, printed by rank 0):
 ```
-graph,n,m,algo,schedule,threads,rep,time_ms,colors,rsd_pct,retries,waits,valid
+dataset,graph,n,m,engine,procs,threads,rep,time_ms,compute_ms,comm_ms,rounds,colors,rsd_pct,retries,waits,cut_conflicts,valid
 ```
 
 ---
 
 ## 4. Git workflow
 
-1. Never commit directly to `main` after the initial scaffold.
-2. One branch per task: `a4-coloratomic`, `b5-colorlock`, etc.
-3. Open a pull request; the **other member reviews and merges**. The reviewer must be able to explain the code afterwards.
-4. Before merging: it compiles with `-Wall -Wextra` and the validator passes on all `data/small/` graphs.
-5. Commit messages: `A4: add tentative/final validation loop`.
-6. Never commit `data/large/`, binaries or build output (see `.gitignore`).
+1. Do not commit directly to `main`; one branch per task (`a6-coloratomic`, `b4-mpi-driver`, ...).
+2. Open a pull request; the **other member reviews and merges** and must be able to explain the code afterwards.
+3. Before merging: builds with `mpicxx -O3 -march=native -fopenmp -Wall -Wextra` and the validator passes on all `data/small/` graphs.
+4. Commit messages start with the task ID: `B4: add boundary color exchange`.
+5. Never commit `data/large/`, `.csrbin` files, binaries or build output.
 
-## 5. Rules from the project guide to keep in mind
+## 5. Daily sync (10 minutes)
 
-- No timing numbers from the paper or the authors' repo; every number comes from our own runs.
+Each evening, both members post in the group chat: tasks merged today, tasks blocked and on what, tomorrow's tasks. If an interface in Section 3 needs to change, agree in the chat first and update this file in the same PR.
+
+## 6. Rules from the project guide
+
+- Every number comes from our own runs; nothing copied from the paper or the authors' repository.
 - Acknowledge https://github.com/cgiannoula/ColorTM in the README; mark any adapted fragment in the source.
-- Measure the kernel only (not loading, allocation, printing); report the median of repeated runs.
-- Report CPU, cores/threads, RAM, OS, compiler and flags.
+- Time only the kernel, not loading, allocation or printing; report the median of repeated runs.
+- Report CPU, cores/threads, RAM, OS, compiler, MPI implementation and flags.
 - Disclose AI assistance in the report.
-- Both members must be able to explain the paper, every algorithm, the parallelization strategy and the results at the demo.
+- Both members must be able to explain the paper, every algorithm, the MPI and OpenMP parallelization, and the results at the demo.
