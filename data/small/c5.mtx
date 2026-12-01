@@ -1,0 +1,9 @@
+%%MatrixMarket matrix coordinate pattern symmetric
+% C5: cycle on 5 vertices, 0-1-2-3-4-0 (ids shown 1-based below).
+% An odd cycle: chromatic number 3.
+5 5 5
+1 2
+2 3
+3 4
+4 5
+5 1
