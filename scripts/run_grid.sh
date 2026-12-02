@@ -71,11 +71,16 @@ if [ "$DRY" = 0 ]; then
     } > "$OUT_DIR/grid.meta"
 fi
 
-# Is this cell already in the CSV? (dataset=$1 engine=$2 P=$3 T=$4; >=1 timed row)
+# Timed rows a complete cell should have: --reps N prints N-1 (1 is a warm-up),
+# or N when N==1. A cell is "done" only when all of them are present, so a cell
+# killed partway through is re-run on resume (Zoya's note).
+EXPECT_ROWS=$(( REPS >= 2 ? REPS - 1 : REPS ))
+
+# Is this cell already complete in the CSV? (dataset=$1 engine=$2 P=$3 T=$4)
 cell_done() {
     [ -f "$CSV" ] || return 1
-    awk -F, -v d="$1" -v e="$2" -v p="$3" -v t="$4" \
-        '$1==d && $5==e && $6==p && $7==t { c++ } END { exit (c>0 ? 0 : 1) }' "$CSV"
+    awk -F, -v d="$1" -v e="$2" -v p="$3" -v t="$4" -v need="$EXPECT_ROWS" \
+        '$1==d && $5==e && $6==p && $7==t { c++ } END { exit (c>=need ? 0 : 1) }' "$CSV"
 }
 
 # Run (or print) one cell.
@@ -85,9 +90,13 @@ run_cell() {
     local dataset="$1" csrbin="$2" key="$3" P="$4" T="$5"; shift 5
     local args="$*"
 
-    # Oversubscribe + unbind when there are more software threads than hardware.
-    local mpiopt=""
-    if (( P * T > NPROC )); then mpiopt="--oversubscribe --bind-to none"; fi
+    # Always oversubscribe and unbind. Without --oversubscribe, Open MPI treats
+    # physical cores as slots and refuses cells like P=8 on a 4-core machine
+    # (P*T=8 is not > nproc, so the old P*T>nproc test missed it). Without
+    # --bind-to none it pins each rank to one core, so P=1/2 with several
+    # threads pile onto a single core and run much slower. plot.py still marks
+    # oversubscribed cells (P*T > nproc) from the recorded nproc. (Zoya, A10.)
+    local mpiopt="--oversubscribe --bind-to none"
 
     local cmd="OMP_NUM_THREADS=$T mpirun $mpiopt -np $P $COLOR --graph $csrbin --threads $T --reps $REPS --dataset $dataset $args"
 
