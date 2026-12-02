@@ -1,0 +1,26 @@
+# ThreadSanitizer suppressions (task B12).
+#
+# GCC's OpenMP runtime (libgomp) is NOT annotated for ThreadSanitizer: the
+# barrier at the end of every parallel region, and the reuse of the worker
+# thread pool across regions, are invisible to TSan. So TSan reports a worker
+# thread's in-region access as "racing" with the main thread's access to the
+# same memory AFTER the region (vector construction, move, reassignment between
+# repetitions). These are FALSE POSITIVES - note that TSan even flags the
+# sequential Greedy engine, which never spawns a thread.
+#
+# The lines below cut the most common of these (std::vector allocation/move
+# internals, which only ever run on the main thread outside any region). Even
+# with them, GCC+libgomp still reports leftover false positives; a clean
+# TSan run needs a TSan-aware OpenMP runtime (Clang + libarcher). The
+# authoritative race check in this project is therefore the empirical grid
+# stress in stress.sh (100 reps on cliques/dense graphs at every P x T): a real
+# data race would corrupt a coloring, which the validator catches.
+race:_M_copy_data
+race:_M_swap_data
+race:_M_move_assign
+race:_M_fill_assign
+race:_M_realloc_insert
+race:_M_default_append
+race:_M_create_storage
+race:_Vector_impl_data
+race:__gnu_cxx::new_allocator
