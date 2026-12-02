@@ -143,9 +143,10 @@ void usage(const char* prog) {
     std::fprintf(stderr,
                  "usage: mpirun -np P %s --graph <file.csrbin> --engine <name>\n"
                  "              [--threads T] [--reps N] [--dataset LABEL] [--header]\n"
-                 "              [--perf-ctl FIFO] [--perf-ack FIFO]\n"
+                 "              [--perf-ctl FIFO] [--perf-ack FIFO] [--balance NAME]\n"
                  "  --engine   : greedy | itersolve | colorlock | coloratomic\n"
                  "  --reps N   : N total runs; first is a discarded warm-up (default 6)\n"
+                 "  --balance  : after coloring, rebalance and time it: clu | balcoloratomic (P=1)\n"
                  "  --header   : print the CSV header line and exit\n"
                  "  --perf-ctl : control FIFO of 'perf stat --control=fifo:ctl,ack' (task A9)\n"
                  "  --perf-ack : its ack FIFO (optional; waited on so enable takes effect)\n",
@@ -162,7 +163,7 @@ int main(int argc, char** argv) {
     MPI_Comm_size(MPI_COMM_WORLD, &P);
 
     // --- Parse arguments ---
-    std::string graph, engine_name, dataset, perf_ctl, perf_ack;
+    std::string graph, engine_name, dataset, perf_ctl, perf_ack, balance;
     int threads = 1, reps = 6;
     bool header = false;
     for (int i = 1; i < argc; ++i) {
@@ -181,6 +182,7 @@ int main(int argc, char** argv) {
         else if (a == "--dataset") { const char* v = next("--dataset"); if (!v) { MPI_Finalize(); return 2; } dataset = v; }
         else if (a == "--perf-ctl"){ const char* v = next("--perf-ctl"); if (!v) { MPI_Finalize(); return 2; } perf_ctl = v; }
         else if (a == "--perf-ack"){ const char* v = next("--perf-ack"); if (!v) { MPI_Finalize(); return 2; } perf_ack = v; }
+        else if (a == "--balance") { const char* v = next("--balance"); if (!v) { MPI_Finalize(); return 2; } balance = v; }
         else if (a == "--header")  { header = true; }
         else if (a == "-h" || a == "--help") { if (rank == 0) usage(argv[0]); MPI_Finalize(); return 0; }
         else { if (rank == 0) std::fprintf(stderr, "unknown argument: %s\n", a.c_str()); MPI_Finalize(); return 2; }
@@ -206,6 +208,23 @@ int main(int argc, char** argv) {
     if (threads < 1) threads = 1;
     if (reps < 1) reps = 1;
     if (dataset.empty()) dataset = stem(graph);
+
+    // Balancing mode (task B10): after coloring, rebalance the color classes
+    // and time THAT. Shared-memory only (P = 1). The CSV engine column shows
+    // the balancer so balancing rows are distinct from the coloring rows.
+    if (!balance.empty()) {
+        if (balance != "clu" && balance != "balcoloratomic") {
+            if (rank == 0) std::fprintf(stderr, "unknown balancer '%s' (use clu|balcoloratomic)\n", balance.c_str());
+            MPI_Finalize();
+            return 2;
+        }
+        if (P != 1) {
+            if (rank == 0) std::fprintf(stderr, "--balance is shared-memory only; run with -np 1\n");
+            MPI_Finalize();
+            return 2;
+        }
+    }
+    const std::string label = balance.empty() ? engine_name : balance;
 
     // Global n and m from the file header (cheap: 24 bytes), for the CSV.
     std::uint32_t n = 0;
@@ -245,6 +264,24 @@ int main(int argc, char** argv) {
         if (timed) perf.send("disable\n");
         if (!ok) { exit_code = 1; break; }
 
+        // Balancing runs: rebalance the coloring and report the balancer's time
+        // (not the coloring time). colors/rsd/valid below reflect the result.
+        if (!balance.empty()) {
+            Stats bs;
+            const double tb = MPI_Wtime();
+            if (balance == "clu") balance_clu(part, colors, threads, bs);
+            else                  balance_coloratomic(part, colors, threads, bs);
+            const double balance_ms = (MPI_Wtime() - tb) * 1000.0;
+            st.total_ms = st.compute_ms = balance_ms;
+            st.comm_ms = 0.0;
+            st.retries = bs.retries;
+            st.waits = bs.waits;
+            st.critical_total = bs.critical_total;
+            std::int32_t mx = -1;  // colors after balancing (P = 1, so local == global)
+            for (std::uint32_t v = 0; v < part.n_local; ++v) mx = std::max(mx, colors[v]);
+            st.colors = mx + 1;
+        }
+
         const int valid = distributed_valid(MPI_COMM_WORLD, part, colors);
         const double rsd = color_rsd_pct(MPI_COMM_WORLD, part, colors, st.colors);
 
@@ -254,7 +291,7 @@ int main(int argc, char** argv) {
             const int rep = run - warmups + 1;  // 1-based timed-run index
             std::printf("%s,%s,%u,%llu,%s,%d,%d,%d,%.3f,%.3f,%.3f,%d,%d,%.3f,%lld,%lld,%lld,%d\n",
                         dataset.c_str(), stem(graph).c_str(), n,
-                        static_cast<unsigned long long>(m), engine_name.c_str(),
+                        static_cast<unsigned long long>(m), label.c_str(),
                         P, threads, rep, st.total_ms, st.compute_ms, st.comm_ms,
                         st.rounds, st.colors, rsd,
                         static_cast<long long>(st.retries),
