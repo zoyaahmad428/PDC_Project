@@ -245,23 +245,33 @@ int main(int argc, char** argv) {
     PerfControl perf;  // perf stat --control around the kernel (task A9)
     if (rank == 0) perf.open_fifos(perf_ctl, perf_ack);
 
+    // Wrap the engine so perf counts ONLY the coloring call, not the graph load
+    // that run_distributed does before it (the load touches ~0.4 GB and would
+    // otherwise dominate the counters and hide the per-engine cache differences
+    // A9 looks for). timed_now gates it so the warm-up is never counted. A9
+    // runs at P=1, where there is exactly one engine call per run.
+    bool timed_now = false;
+    LocalEngine counted = [&](const LocalPart& p, std::vector<std::int32_t>& c,
+                              const std::vector<std::uint32_t>& tc, int t, Stats& s) {
+        if (timed_now) perf.send("enable\n");
+        engine(p, c, tc, t, s);
+        if (timed_now) perf.send("disable\n");
+    };
+
     int exit_code = 0;
     for (int run = 0; run < reps; ++run) {
         LocalPart part;
         std::vector<std::int32_t> colors;
         Stats st;
         const bool timed = (run >= warmups);
-        // Count only the timed kernels: enable just around run_distributed, so
-        // perf never sees the graph load or the warm-up.
-        if (timed) perf.send("enable\n");
+        timed_now = timed;  // perf (via `counted`) counts only timed coloring calls
         bool ok = true;
         try {
-            run_distributed(MPI_COMM_WORLD, graph, engine, threads, part, colors, st);
+            run_distributed(MPI_COMM_WORLD, graph, counted, threads, part, colors, st);
         } catch (const std::exception& e) {
             if (rank == 0) std::fprintf(stderr, "ERROR: %s\n", e.what());
             ok = false;
         }
-        if (timed) perf.send("disable\n");
         if (!ok) { exit_code = 1; break; }
 
         // Balancing runs: rebalance the coloring and report the balancer's time

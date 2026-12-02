@@ -1,0 +1,4 @@
+# Shell and Python scripts must keep LF line endings so they run on Linux (the
+# experiment machine) even when checked out on Windows with core.autocrlf=true.
+*.sh text eol=lf
+*.py text eol=lf
