@@ -1,0 +1,8 @@
+date:     2026-12-02T22:51:29+05:00
+cpu:      11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz
+hw thr:   8
+kernel:   6.2.0-39-generic
+perf:     perf version 6.2.16
+compiler: g++ (Ubuntu 12.3.0-1ubuntu1~23.04) 12.3.0
+power:    1 (1 = on AC)
+events:   LLC-load-misses,cycles,instructions   reps: 6 (1 warm-up)   threads: 1 8
