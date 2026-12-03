@@ -4,7 +4,7 @@ CS3006 Parallel and Distributed Computing, Fall 2026. Base paper #17: Giannoula
 et al., *High-performance and balanced parallel graph coloring on multicore
 platforms*, J. Supercomputing 79:6373-6421, 2023.
 
-**Group:** [Group Name], Section C — Zoya Ahmad (23i-0805), Zarpash Nasim ([Roll No.])
+**Group:** PDC_group08, Section C — Zoya Ahmad (23i-0805), Zarpash Nasim (23i-0027)
 
 > Author split (see `docs/WORKPLAN.md`): **R1 (Zoya)** — Sections 1-3 and 5a.
 > **R2 (Zarpash)** — Sections 4, 6, 7, 8 and the README. Sections marked
