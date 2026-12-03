@@ -224,7 +224,7 @@ currently being attempted, the one with the smallest id never waits and can only
 withdraw because a neighbour became FINAL — a permanent step forward. Hence the
 threads as a whole always make progress (the protocol is lock-free). In practice
 retries are rare: at `P = 1` ColorAtomic retried at most 12 times in a run (out of
-millions of vertices), and at most 10,799 in any grid cell (the `retries` column of
+millions of vertices), and at most 10,799 in any single run of the grid (the `retries` column of
 `results/raw/grid.csv`).
 
 ### 3.5 BalColorAtomic
