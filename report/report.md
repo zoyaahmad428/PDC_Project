@@ -196,11 +196,14 @@ LLC-load-misses (6.3 M, vs IterSolve's 16.3 M — 2.6x fewer)**, at IPC 1.03. Th
 supports the paper's claim that eager, critical-neighbour checking is
 cache-friendly: ColorAtomic touches much less memory than IterSolve's
 speculate-all sweeps over the whole frontier. On **soc-LiveJournal1 at T=8,
-IterSolve is faster in wall time (355 vs 479 ms)** even though ColorAtomic's cycle
-and LLC counts are comparable (14.6 B / 43 M vs 16.2 B / 58 M): the hubs make
-ColorAtomic's "larger-id waits" protocol spin and lose load balance, whereas
-IterSolve's barrier sweeps keep all eight threads busy. So the cache advantage
-does not carry over to the power-law graph.
+IterSolve is faster in wall time (355 vs 479 ms)** even though its cycle and LLC
+counts are higher (16.2 B / 58 M vs ColorAtomic's 14.6 B / 43 M). ColorAtomic
+barely synchronises here (**0-2 waits and 3-7 retries per run**), so the gap is
+**load imbalance**: ColorAtomic keeps the paper's static per-thread blocks
+(`schedule(static)`), and on a power-law graph the hub vertices concentrate on a
+few threads, while IterSolve's `schedule(dynamic, 64)` keeps all eight threads
+busy. Dynamic scheduling for ColorAtomic (our dropped C3 idea) is the obvious next
+step. So the cache advantage does not carry over to the power-law graph.
 
 **7.3 Balancer contention.** The balancing times expose a shared-counter
 bottleneck. On **road_usa the balancers get *slower* with more threads** — CLU
