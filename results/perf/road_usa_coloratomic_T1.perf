@@ -1,0 +1,5 @@
+# started on Wed Dec  2 22:52:45 2026
+
+5082073,,LLC-load-misses,6746558185,100.00,,
+10032065444,,cycles,6746558185,100.00,,
+15279204209,,instructions,6746558185,100.00,1.52,insn per cycle

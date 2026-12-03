@@ -1,0 +1,9 @@
+dataset,T,coloratomic_rsd,clu_rsd,clu_time_ms,balcoloratomic_rsd,balcoloratomic_time_ms
+road_usa,1,93.979,0.0,1101.582,0.0,1300.16
+road_usa,2,93.987,0.0,3226.051,0.0,2823.645
+road_usa,4,93.995,0.0,3025.752,0.0,3059.272
+road_usa,8,94.015,0.0,2311.8,0.0,2094.716
+soc-LiveJournal1,1,905.633,0.048,3886.057,0.073,2847.123
+soc-LiveJournal1,2,940.374,0.04,2502.643,0.086,2071.272
+soc-LiveJournal1,4,947.898,0.048,1241.64,0.075,1082.031
+soc-LiveJournal1,8,950.134,0.091,1671.546,0.032,776.931

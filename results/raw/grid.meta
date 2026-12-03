@@ -1,0 +1,7 @@
+# run_grid.sh metadata
+date=2026-12-02T20:44:07Z
+host=lenovo-82HL
+nproc=8
+grid_procs=1 2 4 8 16
+grid_threads=1 2 4 8
+reps=6
