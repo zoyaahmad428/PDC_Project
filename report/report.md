@@ -463,7 +463,8 @@ barely synchronises here (**0-2 waits and 3-7 retries per run**), so the gap is
 (`schedule(static)`), and on a power-law graph the hub vertices concentrate on a
 few threads, while IterSolve's `schedule(dynamic, 64)` keeps all eight threads
 busy. Dynamic scheduling for ColorAtomic (our dropped C3 idea) is the obvious next
-step. So the cache advantage does not carry over to the power-law graph.
+step. So the cache advantage carries over to the power-law graph, but the
+wall-time win does not: load balance matters more there.
 
 **7.3 Balancer contention.** The balancing times expose a shared-counter
 bottleneck. On **road_usa the balancers get *slower* with more threads** — CLU
