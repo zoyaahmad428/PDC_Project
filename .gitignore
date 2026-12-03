@@ -6,6 +6,11 @@ bin/
 *.exe
 /color
 /main
+/convert
+
+# python
+__pycache__/
+*.pyc
 
 # large graphs (download with scripts/get_data.sh)
 data/large/
