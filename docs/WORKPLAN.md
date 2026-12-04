@@ -30,7 +30,7 @@ CS3006 PDC semester project: Paper #17 (ColorTM / BalColorTM). Final submission 
 
 ### Who owns what
 
-| | Member A: Zoya Ahmad (23i-0805) | Member B: [Member 2 Name] ([Roll No.]) |
+| | Member A: Zoya Ahmad (23i-0805) | Member B: Zarpash Nasim (23i-0027) |
 |---|---|---|
 | **Role** | Graph data and the **shared-memory engines** (our contribution) | The **distributed MPI layer**, baselines and the **experiment pipeline** |
 | **Code** | Loaders (SuiteSparse `.mtx`, SNAP edge list), CSR, binary cache, partitioning + ghost/boundary lists, Greedy, ColorAtomic, BalColorAtomic, sync counters | MPI driver (rounds, boundary exchange, conflict resolution, termination), IterSolve, ColorLock, CLU, validator, test graphs, CLI, **stress tests** |
@@ -109,7 +109,7 @@ Tick a box when the task is merged into `main`. **Depends on** means do not star
 | B11 | Member 2 | `scripts/plot.py`: speedup and efficiency heatmaps (P x T), time breakdown (compute vs communication), rounds, #colors; median of 5 |
 | R1 | Zoya | Report: problem and paper summary, scope (and the MPI scope change), local-engine design + pseudocode, correctness argument, experimental setup (CPU, RAM, OS, compiler, MPI version, flags) |
 | R2 | Member 2 | Report: distributed design, results, bottlenecks, limitations; README build/run/reproduce |
-| R3 | Both | 5-7 slides, AI disclosure, `demo-links`, ZIP `PDC_C_GroupXX.zip`, compile-test from a clean clone |
+| R3 | Both | 5-7 slides, AI disclosure, `demo-links`, ZIP `PDC_C_Group08.zip`, compile-test from a clean clone |
 
 - [ ] B11  - [ ] R1  - [ ] R2  - [ ] R3
 
