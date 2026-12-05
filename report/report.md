@@ -1,511 +1,253 @@
-# High-performance and Balanced Parallel Graph Coloring — Project Report
+# Lock-Free Parallel and Distributed Graph Coloring without TSX — Project Report
 
-CS3006 Parallel and Distributed Computing, Fall 2026. Base paper #17: Giannoula
-et al., *High-performance and balanced parallel graph coloring on multicore
-platforms*, J. Supercomputing 79:6373-6421, 2023.
+CS3006 Parallel and Distributed Computing, Fall 2026 · **Group 08, Section C** —
+Zoya Ahmad (23i-0805), Zarpash Nasim (23i-0027). Base paper #17: Giannoula et al.,
+*High-performance and balanced parallel graph coloring on multicore platforms* [1].
 
-**Group:** Group 08, Section C — Zoya Ahmad (23i-0805), Zarpash Nasim (23i-0027)
+## 1. Problem and selected paper
 
-> Author split (see `docs/WORKPLAN.md`): **R1 (Zoya)** — Sections 1-3 and 5a.
-> **R2 (Zarpash)** — Sections 4, 6, 7, 8 and the README. Sections marked
-> *[R1]* are drafted by Zoya; this file is the shared skeleton.
+**Problem.** Distance-1 vertex colouring gives every vertex of an undirected graph
+a small integer colour so that no edge joins two vertices of the same colour. Each
+colour class is an independent set, so applications (community detection, sparse
+Jacobians) process the classes one after another and the vertices of a class in
+parallel. What matters is the **number of colours**, the **running time** of the
+colouring kernel and the **balance** of the class sizes. The sequential reference is
+first-fit **Greedy**: take the smallest colour not used by a neighbour (at most
+`Δ + 1` colours). Parallelising it is hard: two adjacent vertices on different
+threads can read each other's empty colour at the same moment and pick the same
+colour. Prior schemes such as IterSolve [2] fix such conflicts *lazily* — colour
+everything, detect conflicts in a second pass, recolour in another round — paying
+barriers and extra graph passes long after the data has left the cache.
 
----
+**The paper.** ColorTM [1] rests on three ideas: (1) *speculation with a tiny
+critical section* — read neighbour colours without synchronisation and only
+validate the chosen colour; (2) *critical neighbours* — only neighbours owned by
+another thread and still uncoloured can race with `v`, so only they are re-checked
+(with one thread the set is empty and ColorTM *is* Greedy); (3) *eager resolution
+with HTM* — the validation runs inside an Intel TSX transaction and on failure the
+vertex is retried immediately, while its neighbourhood is still cached.
+BalColorTM applies the same structure to balancing the class sizes without adding
+colours. The paper reports ColorTM 12.98× faster than prior schemes on a 56-thread
+server, and 1.34–1.67× faster than its own lock-based variant ColorLock.
 
-## 1. Problem and paper summary  *[R1]*
+**Why we replace the transaction.** Intel disabled TSX on most client CPUs; our
+i5-1135G7 has no `rtm` flag. ColorLock already captures most of the paper's gain,
+so the *algorithmic* ideas matter more than HTM. We keep ideas 1–3 and replace the
+transaction with a **lock-free TENTATIVE/FINAL protocol built only from OpenMP
+sequentially consistent atomics** (ColorAtomic, BalColorAtomic), and add an **MPI
+layer** so the program runs as a hybrid MPI + OpenMP code.
 
-**The problem.** Distance-1 vertex colouring assigns every vertex of an undirected
-graph `G = (V, E)` a small integer colour so that no edge joins two vertices of the
-same colour. Each colour class is then an independent set, which is why colouring
-is used for *chromatic scheduling*: the classes are processed one after another
-and all vertices inside a class in parallel, with no data races (Louvain community
-detection, sparse Jacobians, register allocation). Three properties of a colouring
-matter to the application: the **number of colours** (= number of sequential
-steps; minimising it is NP-hard), the **running time** of the colouring kernel
-(pure overhead for the application), and the **balance** of the class sizes (a tiny
-class leaves cores idle in its step). The sequential reference is first-fit
-**Greedy**: visit the vertices in order, mark the neighbours' colours as forbidden
-and take the smallest free colour; it uses at most `Δ + 1` colours.
-
-**Why parallel Greedy is hard.** Two adjacent vertices handled by different threads
-can read each other's (still empty) colour at the same moment and pick the same
-colour. Prior schemes fix such conflicts *lazily*: IterSolve (Boman et al. 2005)
-colours everything speculatively, then detects conflicts in a second pass and
-recolours the losers in another round — two barriers and at least two full graph
-passes per round, and each conflict is handled long after its data left the cache.
-The balancing schemes (CLU, VFF, Recoloring) have the same structure.
-
-**The paper (Giannoula et al. 2023).** ColorTM rests on three ideas:
-
-1. **Speculation with a tiny critical section.** For vertex `v` the thread reads
-   all neighbour colours *without* synchronisation and computes a candidate `k`.
-   Only "is `k` still legal?" and the write `c[v] = k` are synchronised.
-2. **Critical adjacent vertices.** The validation only has to look at neighbours
-   that belong to *another thread* and were *still uncoloured* when `k` was
-   computed: a same-thread neighbour cannot change while `v` is being processed,
-   and a coloured neighbour never changes again. With one thread the critical set
-   is always empty, so ColorTM *is* Greedy.
-3. **Eager conflict resolution with HTM.** The validation runs inside an Intel TSX
-   (RTM) hardware transaction whose read set is the critical neighbours' colours
-   and whose write set is `c[v]`. If it fails, the thread retries `v` immediately,
-   while `v`'s neighbourhood is still in L1/L2. One parallel pass, no barrier.
-   Unlike per-vertex locks, two transactions that only *read* the same neighbour
-   commit in parallel.
-
-BalColorTM applies the same structure to balancing: from an initial colouring with
-`C` colours it computes the ideal class size `b = |V| / C` and moves vertices of
-over-full classes to the smallest permissible under-full class, validated in a
-transaction, never adding a colour. On a 56-thread Haswell server the paper reports
-ColorTM 12.98× faster on average than prior colouring schemes (2.84× over
-IterSolve alone) and 1.34–1.67× faster than its own lock-based variant ColorLock;
-BalColorTM is 1.78× faster than prior balancing schemes.
-
-**Why we replace the transaction.** Intel disabled TSX by microcode on most client
-CPUs and AMD never implemented it; our machine (Section 5a) has no `rtm` flag in
-`/proc/cpuinfo`. The paper's own numbers also show that ColorLock already captures
-most of the gain, i.e. the *algorithmic* ideas matter more than HTM. We therefore
-keep ideas 1–3 and replace the transaction with a lock-free **TENTATIVE/FINAL
-protocol built only from OpenMP sequentially consistent atomics** (ColorAtomic,
-BalColorAtomic, Section 3). It keeps the property HTM gave the paper — validators
-only *read* neighbour words, so readers of a shared neighbour do not serialise —
-without needing special hardware.
-
-## 2. Scope and the MPI extension  *[R1 + note]*
-
-**What we implemented.**
+## 2. Methodology and baselines
 
 | Component | Role | Owner |
 |---|---|---|
-| Greedy (first-fit) | Sequential reference: correctness anchor and speedup baseline | Zoya |
-| IterSolve | Prior-art lazy baseline (speculate, detect, recolour in rounds) | Zarpash |
-| ColorLock | The paper's own non-HTM variant: speculative + eager, `omp_lock_t` in increasing id order | Zarpash |
-| **ColorAtomic** | **Our contribution:** ColorTM with the transaction replaced by the TENTATIVE/FINAL protocol | Zoya |
-| CLU | Prior-art balancing baseline (one over-full class at a time) | Zarpash |
-| **BalColorAtomic** | **Our contribution:** BalColorTM with the same protocol plus atomic slot reservation | Zoya |
-| Harness | Loaders, binary CSR (`.csrbin`), 1D partition, validator, MPI driver, CLI, scripts | both |
+| Greedy | Sequential reference; speedup baseline and correctness anchor | Zoya |
+| IterSolve [2] | Prior-art lazy baseline: speculate, detect, recolour (larger id loses) | Zarpash |
+| ColorLock [1] | Paper's non-HTM variant: lock critical neighbours in increasing id order | Zarpash |
+| **ColorAtomic** | **Contribution:** ColorTM with the TENTATIVE/FINAL protocol | Zoya |
+| CLU | Prior-art balancing baseline | Zarpash |
+| **BalColorAtomic** | **Contribution:** BalColorTM with the same protocol + slot reservation | Zoya |
+| Harness | Binary CSR loader, 1D partition, validators, MPI driver, scripts | both |
 
-All engines implement one *local engine contract* (WORKPLAN §3), so the same code
-runs alone at `P = 1` and inside every MPI rank.
+All engines implement one local-engine interface, so the same code runs alone at
+`P = 1` and inside every MPI rank: the engines decide everything *inside* a rank,
+and the MPI layer only fixes conflicts on edges *between* ranks. The paper's
+contribution is therefore measured cleanly at `P = 1`. Out of scope: the HTM path
+(no hardware), other baselines (SeqSolve, VFF, Recoloring — IterSolve and CLU
+represent their families), NUMA servers, and graphs larger than 12 GB of RAM. To
+make time for MPI we dropped the proposal's optional optimisations (dynamic
+scheduling, bitset, degree ordering); all engines use the paper's static per-thread
+blocks and a stamped forbidden array.
 
-**The MPI extension.** The proposal treated MPI as out of scope (the paper is a
-shared-memory paper); the course requires a distributed run, so we added a
-distributed layer *on top of* the unchanged shared-memory engines: a 1D block
-partition, a boundary-colour exchange and the Boman et al. conflict rounds
-(Section 4). The shared-memory engines decide everything *inside* a rank; the MPI
-layer only fixes conflicts on edges *between* ranks. The paper's contribution is
-therefore measured cleanly at `P = 1`, and the distributed results show what the
-hybrid program costs on top.
+## 3. Parallel implementation
 
-**Deliberately excluded.** The HTM code path (no RTM on our CPU); SeqSolve,
-IterSolveR, VFF and Recoloring (IterSolve and CLU represent their families); the
-community-detection application and NUMA experiments (need a server); graphs that
-do not fit in 12 GB.
+### 3.1 ColorAtomic
 
-**Changes from the proposal.** (i) MPI added, as above. (ii) The optimisations
-proposed as C3 — dynamic scheduling, a bitset forbidden set, degree ordering — were
-dropped to make time for the MPI layer; all engines use the paper's static
-per-thread blocks and a stamped forbidden array. (iii) The graph set was reduced to
-the two extremes of the paper's range: the near-regular **road_usa** and the
-power-law **soc-LiveJournal1**, both from SuiteSparse. (iv) Threads are not pinned
-(`mpirun --bind-to none`, `OMP_PROC_BIND` unset): with `P > 1` ranks sharing one
-CPU, Open MPI's default binding put all threads of a rank on one core (Section 5a).
-
-## 3. Shared-memory engine design and correctness  *[R1]*
-
-Member 2's baselines IterSolve and ColorLock are summarised in Section 4.3, since
-they share the distributed layer's conflict rule. This section describes our two
-engines (`src/engine_coloratomic.cpp`, `src/balance_atomic.cpp`) and Greedy
-(`src/greedy.cpp`).
-
-### 3.1 Greedy
-
-For each vertex in order, stamp the colours of its already-coloured neighbours
-into a `forbidden` array and take the first unstamped colour. The array has
-`Δ + 1` entries (a vertex of degree `d` needs at most colours `0..d`) and is never
-cleared: each vertex uses a new stamp value, so "forbidden" means
-`forbidden[k] == stamp`. Greedy is the speedup baseline and the exact reference
-for ColorAtomic at `T = 1`.
-
-### 3.2 ColorAtomic: colour-word states
-
-Each vertex has one `int32_t` colour word in a shared array, accessed only with
-OpenMP atomics. It holds one of three states:
-
-| State | Encoding | Meaning |
-|---|---|---|
-| NONE | `-1` | not coloured |
-| TENTATIVE(k) | `(1 << 30) \| k` | `v` has announced it wants `k`, not yet validated |
-| FINAL(k) | `k` | `k` is `v`'s colour for good; never changes again |
-
-Colours are at most `Δ < 2^30`, so bit 30 is free. Only FINAL values ever leave the
-engine.
-
-### 3.3 ColorAtomic: per-thread loop
-
-Thread `t` colours a static block of the vertices to colour (as in the paper).
-"Owned by another thread" is a slot-range test when the engine colours the whole
-local block (every `P = 1` run and every first MPI round), and an `owner[]` array
-in later MPI rounds where only a subset is recoloured.
+Each vertex has one `int32_t` colour word, accessed only with OpenMP atomics:
+**NONE** (`-1`, uncoloured), **TENTATIVE(k)** (`(1<<30)|k`, wants `k`, not yet
+validated) and **FINAL(k)** (`k`, never changes again). Each thread colours a static
+block of vertices:
 
 ```
 for v in my block:
-  RETRY:
-    stamp++ ; critical = {}
-    for u in N(v):                               // speculation: relaxed reads
-        x = atomic_read_relaxed(c[u])
-        if u is a ghost (other rank):  forbid colour(x) if coloured; continue
-        if x != NONE: forbid colour(x)          // FINAL or TENTATIVE: avoid it
-        if x is NONE or TENTATIVE and u is owned by another thread:
-            critical += u
-    k = smallest colour not forbidden            // first fit
-    if critical is empty:                        // nobody can race with v
-        atomic_write_relaxed(c[v], FINAL(k)); next v
-    atomic_write_seq_cst(c[v], TENTATIVE(k))     // publish intent FIRST
-    for u in critical:                           // validation: seq_cst reads
-        x = atomic_read_seq_cst(c[u])
-        if x == TENTATIVE(k) and u > v:          // v has priority, but u may
-            waits++                              //   not have seen v yet:
-            spin (pause) while c[u] == TENTATIVE(k)   // wait for u to decide
-        if x == FINAL(k):                 withdraw   // u already owns k
-        if x == TENTATIVE(k) and u < v:   withdraw   // smaller id wins
-    atomic_write_seq_cst(c[v], FINAL(k)); next v
-  withdraw:
-    atomic_write_seq_cst(c[v], NONE); retries++
-    goto RETRY                                   // eager: data still cached
+  RETRY: read neighbour colours (relaxed atomics); forbid every colour seen
+         critical = neighbours that are NONE/TENTATIVE and owned by another thread
+         k = smallest free colour
+         if critical is empty: store FINAL(k) (relaxed); next v
+         store TENTATIVE(k) (seq_cst)                 // publish intent first
+         for u in critical:  x = load(c[u]) (seq_cst)
+             if x == TENTATIVE(k) and u > v: spin while c[u] == TENTATIVE(k)
+             if x == FINAL(k) or (x == TENTATIVE(k) and u < v):
+                 store NONE (seq_cst); retries++; goto RETRY   // eager retry
+         store FINAL(k) (seq_cst)
 ```
 
-Compared with the proposal's pseudocode, the implementation adds the relaxed /
-seq_cst split: speculation uses relaxed atomic reads (an ordinary `mov` on x86,
-but no data race), and only the publish-and-validate step uses seq_cst (the
-TENTATIVE store compiles to `xchg`, which drains the store buffer). On a single
-thread every critical set is empty, so the engine performs exactly Greedy's
-writes; our tests check that ColorAtomic at `T = 1` produces **exactly the Greedy
-colouring** (every vertex the same colour) on every test graph and on both large
-graphs.
+**Correctness.** A neighbour that was FINAL never changes, and a same-thread
+neighbour cannot change while `v` is processed, so only critical neighbours need
+re-checking. If adjacent `u < v` both want `k`, each *stores* TENTATIVE(k) *before
+loading* the other's word. All seq_cst accesses have one global order, so at least
+one of them sees the other (Dekker's pattern; with weaker ordering the x86 store
+buffer could hide both stores). If `v` sees `u`, `v` withdraws; if only `u` sees
+`v`, `u` **waits** until `v` finalises and then withdraws. Either way at most one
+keeps `k`. A thread only ever waits for a *larger* id, so wait chains are strictly
+increasing and **cannot deadlock**; the smallest-id active vertex never waits, so
+the threads as a whole always make progress (lock-free). With `T = 1` every critical
+set is empty and ColorAtomic performs exactly Greedy's writes.
 
-### 3.4 Why ColorAtomic is correct
+### 3.2 BalColorAtomic
 
-*Only critical neighbours need validating.* A neighbour that was FINAL when read
-never changes. A neighbour owned by the same thread cannot change while that
-thread is working on `v`. A neighbour not being coloured in this call (owner `-1`)
-does not change either, and ghosts are read-only during the call. Every other
-neighbour — NONE or TENTATIVE and owned by another thread — is in the critical set
-and is re-read with seq_cst during validation.
+From a valid colouring with `C` colours and target size `b = ⌊n/C⌋`, vertices of
+over-full classes move to the smallest permissible under-full class, never adding a
+colour. Class sizes live in a shared array, and **both ends of a move are reserved
+with `omp atomic capture`**: entering class `k` does `old = size[k]++` and gives the
+slot back if `old >= b`; leaving class `j` does `old = size[j]--` and gives it back
+if `old <= b`. The size test and the update are thus one indivisible step, which
+closes a race we found in the paper's pseudocode (concurrent movers overshooting
+`b`). The move itself uses the TENTATIVE/FINAL protocol; a withdrawing vertex
+restores its old colour.
 
-*Two adjacent vertices cannot both keep `k`.* Let `v` and `u` be adjacent, in
-different threads, and both want `k`. Each stores TENTATIVE(k) into its own word
-*before* reading the other's word. All seq_cst accesses appear in one global order
-on which all threads agree; whichever store comes first in that order is visible to
-the other thread's later read. So at least one of the two sees the other's
-TENTATIVE(k) or FINAL(k) (the pattern of Dekker's mutual-exclusion algorithm).
-With weaker ordering, the x86 store buffer could let both reads miss both stores,
-and both would keep `k`. Now say `u < v`:
+### 3.3 Distributed layer (MPI)
 
-- if `v` (the larger id) sees `u`'s TENTATIVE(k) or FINAL(k), it withdraws;
-- if only `u` sees `v`'s TENTATIVE(k), `u` **waits** until `v`'s word changes. `v`
-  did not see `u`, so `v` finalises `k`; `u` then reads FINAL(k) and withdraws.
+Each of the `P` ranks owns a contiguous **1D block** of vertices and reads only its
+own slice of the binary CSR file. Remote neighbours become read-only **ghost**
+slots; send/receive index tables are precomputed once. Conflicts on **cut edges**
+are resolved in rounds (Boman et al. [2]):
 
-Either way at most one of them keeps `k`. The *wait* is essential: without it, `u`
-would skip `v`'s TENTATIVE(k) and both could finalise. We built that deliberately
-broken version (`-DBROKEN_NO_WAIT`) and confirmed that our stress tests catch it
-with invalid colourings, while the correct build produced none in the same runs.
+1. **Colour** the still-uncoloured local vertices with the local engine, treating
+   known ghost colours as forbidden.
+2. **Exchange** ghost colours with one `MPI_Alltoallv`; buffers line up element for
+   element, so only colours travel, no vertex ids.
+3. **Resolve**: on a cut edge with equal colours the endpoint with the **larger
+   global id** uncolours itself; both ranks apply the same rule, so no extra message
+   is needed.
+4. **Terminate** when `MPI_Allreduce` of the conflict count is 0.
 
-*The relaxed store on the fast path is safe.* It is used only when the critical set
-is empty, i.e. every other-thread neighbour was already FINAL. Those neighbours
-will never be validated again, so no thread can ever need to see `v`'s write in any
-particular order.
+The smallest-id vertex in any conflict always keeps its colour, so every round
+finalises at least one vertex and the loop terminates. Times are taken with
+`MPI_Wtime` between barriers and reduced with `MPI_Allreduce(MAX)`; compute and
+communication time, rounds, colours and the class-size RSD are recorded per run.
 
-*No deadlock.* A thread only ever waits for a *larger* id, so every chain of waits
-is strictly increasing and ends at a vertex that is not waiting.
+## 4. Correctness validation
 
-*Progress.* A vertex that withdraws because of TENTATIVE(k) or FINAL(k) finds `k`
-forbidden on its retry, since the winner still holds it. Among the vertices
-currently being attempted, the one with the smallest id never waits and can only
-withdraw because a neighbour became FINAL — a permanent step forward. Hence the
-threads as a whole always make progress (the protocol is lock-free). In practice
-retries are rare: at `P = 1` ColorAtomic retried at most 12 times in a run (out of
-millions of vertices), and at most 10,799 in any single run of the grid (the `retries` column of
-`results/raw/grid.csv`).
-
-### 3.5 BalColorAtomic
-
-Input: a valid colouring with `C` colours (we use ColorAtomic's). With
-`b = ⌊n / C⌋`, a class is *over-full* if its size is `> b` and *under-full* if it
-is `< b`; only vertices of over-full classes move, into the smallest permissible
-under-full class. Class sizes are kept in a shared array updated with
-`omp atomic capture`, and both ends of a move are **reserved** so that the size
-test and the update are one indivisible step:
-
-- *entering* class `k`: `old = size[k]++`; if `old >= b` the class was already
-  full, so give the slot back (`size[k]--`) and try the next class;
-- *leaving* class `j`: `old = size[j]--`; if `old <= b` the class is no longer
-  over-full, so give it back and leave `v` where it is.
-
-This closes the race we pointed out in the paper's pseudocode (Section 1.6 of our
-proposal), where the "still under-full?" check is separate from the size update, so
-concurrent movers can overshoot `b`. With reservations an under-full class never
-grows above `b` and an over-full class never shrinks below `b`, so the over-full and
-under-full sets can be fixed once, from the input sizes. No new colour is ever
-introduced. A move uses the same TENTATIVE/FINAL protocol as ColorAtomic, with two
-changes: a vertex always holds a colour, so a withdrawing vertex writes back its
-**old** colour (not NONE); and a neighbour is critical if it belongs to another
-thread and is TENTATIVE *or* sits in an over-full class (only those can still move —
-under-full classes only receive). We also built two broken variants (no waiting,
-and no reservation); the stress tests catch both.
-
----
-
-## 4. Distributed design (MPI layer)
-
-### 4.1 Partitioning and data layout
-
-Each of the `P` MPI ranks owns a contiguous **1D block** of the vertices,
-`[lo, hi)` with block sizes differing by at most one. A rank reads **only its own
-slice** of the binary CSR file (`.csrbin`) and never materialises the whole
-graph, so even `P = 16` fits comfortably in the 12 GB experiment machine. From
-its slice each rank builds a *local part*: its CSR rows (neighbour ids kept
-**global**), a per-vertex interior/boundary flag, the sorted list of **ghost**
-vertices (remote neighbours), and, per other rank, the `send_to` / `recv_from`
-lists of boundary vertices whose colours must be exchanged. The colour array on a
-rank is laid out as *local slots* `[0, n_local)` followed by read-only *ghost
-slots*; `nbr_slot[e]` gives the slot of each adjacency entry directly, so an
-engine never searches for a ghost while colouring.
-
-### 4.2 The round loop (Boman et al. 2005)
-
-Ranks cannot read each other's memory, so conflicts on **cut edges** (edges whose
-endpoints are on different ranks) are resolved in rounds:
-
-1. **Colour.** The local shared-memory engine colours this round's still-uncoloured
-   local vertices, treating already-known ghost colours as forbidden. (At `P = 1`
-   this is just the engine on the whole graph; the loop runs once.)
-2. **Exchange.** Every rank refreshes its ghost colours with a single
-   `MPI_Alltoallv`. The partition guarantees that rank *q*'s `send_to[r]` lines up
-   element-for-element with rank *r*'s `recv_from[q]`, so **only colours travel**,
-   no vertex ids: the position in the buffer identifies the vertex. The send/recv
-   counts, displacements and the local-slot / ghost-slot index tables are
-   precomputed once; each round only copies colour values in and out.
-3. **Resolve.** On every cut edge whose two endpoints now have the **same** colour,
-   the endpoint with the **larger global vertex id** un-colours itself. Both ranks
-   apply this identical rule to their own endpoint, so they agree on who recolours
-   **without any extra message**.
-4. **Terminate.** `MPI_Allreduce` sums the number of such conflicts across ranks;
-   the loop stops when it reaches 0. The conflict is counted once, by the owner of
-   the loser, so the reduced count is the exact number of cut conflicts that round.
-
-**Why it terminates.** Consider the globally smallest-id vertex involved in any
-cut conflict: it is never the larger id, so it keeps its colour and is finalised;
-its conflicting neighbours recolour next round and must avoid it. Each round
-finalises at least that vertex, so the active set strictly shrinks — the same
-monotone argument as the shared-memory IterSolve, one level up.
-
-### 4.3 One conflict rule, three layers
-
-The "larger id recolours" rule is used identically inside IterSolve
-(shared-memory, between threads) and in the MPI driver (between ranks), which
-keeps the whole program easy to reason about:
-
-- **IterSolve** (baseline): speculatively colour every active vertex in parallel,
-  then detect same-colour edges; the larger-id endpoint recolours next internal
-  round. Relaxed OpenMP atomics on the colour array make the speculative reads
-  race-free; the barrier between the two phases makes the detection see the final
-  colours.
-- **ColorLock** (baseline): speculate a colour, then lock the vertex and its
-  *critical* neighbours (uncoloured neighbours owned by another thread) with
-  `omp_lock_t` acquired in **increasing global-id order** (so no deadlock),
-  validate, write, unlock, and retry eagerly. With `T = 1` the critical set is
-  always empty, so ColorLock reproduces first-fit **Greedy exactly** — a useful
-  correctness anchor.
-- **ColorAtomic** (contribution, *[R1]*): the lock-free TENTATIVE/FINAL protocol.
-
-### 4.4 Timing and metrics
-
-`MPI_Wtime` is read after an `MPI_Barrier` on both sides of the kernel; total,
-compute (inside the engine) and communication (exchange + `Allreduce`) times are
-each reduced with `MPI_Allreduce(MAX)` across ranks, because the wall-clock the
-user waits for is the slowest rank. We also record the number of distributed
-rounds, cut conflicts per round, the global number of colours (`Allreduce(MAX)+1`)
-and the colour-class RSD. For the LLC-miss study the CLI drives
-`perf stat --control` so that perf counts **only** the colouring call, not the
-~0.4 GB graph load that precedes it.
-
-### 4.5 Validation
-
-Two checks confirm correctness (`src/validate.*`, `src/dist_validate.*`). The fast
-distributed check has each rank scan its own local and cut edges for a same-colour
-clash and `MPI_Allreduce`s the error count into the CSV `valid` column — cheap
-enough for every grid cell. For small graphs a second check gathers all colours to
-rank 0 and runs the full sequential B1 validator; the stress tests confirm the two
-agree and that both catch a deliberately broken engine.
-
----
+- **Every run is validated.** Each rank scans its local and cut edges for a
+  same-colour clash and the error count is `MPI_Allreduce`d into the CSV `valid`
+  column. **All 690 timed grid runs report `valid = 1`.** For small graphs a second
+  check gathers all colours to rank 0 and runs a sequential validator.
+- **Stress tests** (`scripts/stress.sh`): every engine × `P × T` configuration × 100
+  reps on the small test graphs and generated cliques (K32, K64), plus a
+  ThreadSanitizer build.
+- **Negative tests:** deliberately broken builds (ColorAtomic without the wait;
+  BalColorAtomic without the wait or without reservation) are caught by the stress
+  tests with invalid colourings, while the correct builds produce none.
+- **Greedy equivalence:** at `T = 1` ColorAtomic produces exactly the Greedy colouring
+  (every vertex identical) on all test graphs and both large graphs.
 
 ## 5. Experimental setup
 
-### 5a. Machine and build  *[R1]*
-
-All timed numbers come from this one machine (Zoya's laptop), run on AC power with
-other programs closed.
-
 | | |
 |---|---|
-| CPU | Intel Core i5-1135G7 (Tiger Lake), 2.4 GHz base / 4.2 GHz max, 1 socket |
-| Cores / threads | 4 physical cores × 2 hardware threads = **8 hardware threads** |
-| Caches | 8 MiB shared L3 |
-| HTM | none (no `rtm` flag in `/proc/cpuinfo`) |
-| RAM | 12 GB |
-| OS / kernel | Ubuntu 23.04, Linux 6.2.0-39-generic |
-| Compiler | GCC 12.3.0 via Open MPI's `mpicxx`; OpenMP = GCC libgomp |
-| MPI | Open MPI 4.1.4 |
-| Flags | `-O3 -march=native -fopenmp -Wall -Wextra` (C++17; GCC 12's default `gnu++17`), zero warnings |
+| Machine | Intel Core i5-1135G7, 4 cores / **8 hardware threads**, 8 MiB L3, 12 GB RAM, no HTM |
+| Software | Ubuntu 23.04, GCC 12.3 via Open MPI 4.1.4 `mpicxx`, `-O3 -march=native -fopenmp` (C++17), zero warnings |
 | Launch | `OMP_NUM_THREADS=T mpirun --oversubscribe --bind-to none -np P ...` |
-| perf | `perf` 6.2, `kernel.perf_event_paranoid=1` for the LLC-miss study |
 
-**Why `--bind-to none` on every run.** By default Open MPI 4.1 binds each rank to
-one physical core when `P <= 2`, so all `T` threads of a rank share that core's two
-hardware threads. On road_usa with ColorAtomic at `P = 1, T = 8` this made a run
-2.8× slower (1051 ms bound vs 371 ms unbound). Open MPI also counts *physical
-cores* (4) as slots, so `P = 8` needs `--oversubscribe` even though `P × T = 8`
-does not exceed the hardware threads. We therefore pass both flags to every run and
-let the OS scheduler place threads. Oversubscribed cells (`P × T > 8`) are still
-marked in every plot.
+| Graph | Type | `n` | `m` (undirected) | max deg |
+|---|---|---|---|---|
+| road_usa | road network, near-regular | 23,947,347 | 28,854,312 | 9 |
+| soc-LiveJournal1 | social network, power-law | 4,847,571 | 42,851,237 | 20,333 |
 
-**Datasets** (as computed by our loader after symmetrising and removing self-loops
-and duplicate entries):
+Both graphs come from the SuiteSparse Matrix Collection [3] (soc-LiveJournal1
+originally from SNAP [4]), symmetrised and converted once to a binary CSR file so
+loading is never timed. The grid is `P ∈ {1,2,4,8,16}` × `T ∈ {1,2,4,8}` × {IterSolve,
+ColorLock, ColorAtomic} × both graphs, plus Greedy (`P = 1, T = 1`) and the balancing
+runs (CLU vs BalColorAtomic, `P = 1`, `T ∈ {1,2,4,8}`): 138 cells, each **1 warm-up +
+5 timed** runs; we report the **median**. Cells with `P × T > 8` oversubscribe the CPU
+and are hatched in the plots. We pass `--bind-to none` because Open MPI's default
+binding put all threads of a rank on one core, making ColorAtomic on road_usa 2.8×
+slower (1051 ms vs 371 ms).
 
-| Graph | Type | `n` | `m` (undirected) | max degree | avg degree |
-|---|---|---|---|---|---|
-| road_usa | road network, near-regular | 23,947,347 | 28,854,312 | 9 | 2.4 |
-| soc-LiveJournal1 | social network, power-law | 4,847,571 | 42,851,237 | 20,333 | 17.7 |
+## 6. Results and analysis
 
-Both are downloaded from the SuiteSparse Matrix Collection and converted once into
-our binary CSR format (`.csrbin`), so each MPI rank reads only its own slice and
-loading is never part of a timed region. For soc-LiveJournal1 the loader dropped
-518,382 self-loops and 51,248,308 duplicate entries (the directed SNAP graph listed
-many edges in both directions).
+Speedups are relative to Greedy: **1092 ms** on road_usa and **843 ms** on
+soc-LiveJournal1. Figures are in `results/plots/` (speedup and efficiency heatmaps,
+time vs workers, communication vs compute, rounds/colours, balancing table).
 
-### 5b. Grid and method  *[R2]*
+| Best configuration | road_usa | soc-LiveJournal1 |
+|---|---|---|
+| ColorAtomic | **326 ms, 3.35×** (P=1, T=8) | 479 ms, 1.76× (P=1, T=8) |
+| IterSolve | 549 ms, 1.99× (P=2, T=4) | **355 ms, 2.38×** (P=1, T=8) |
+| ColorLock | 658 ms, 1.66× | 829 ms, 1.02× |
 
-The grid is `P in {1,2,4,8,16}` × `T in {1,2,4,8}` × engines {IterSolve,
-ColorLock, ColorAtomic} × {road_usa, soc-LiveJournal1}, each cell **1 warm-up +
-5 timed** runs; we report the **median** of the 5. Reference: sequential Greedy
-(`P=1, T=1`), against which all speedups are measured. Balancing runs: CLU vs
-BalColorAtomic at `P=1, T in {1,2,4,8}` on the ColorAtomic output of each dataset.
-`n` and `m` are reported as our own loader computes them after symmetrising and
-removing self-loops and duplicates. Because the largest configuration is
-`16 × 8 = 128` software threads on a far smaller machine, many cells
-**oversubscribe** the CPU; those cells (`P x T > hardware threads`) are marked in
-every table and heatmap and are read as an *overhead* study, not scaling. The
-exact commands are in `results/raw/grid.meta` and the README.
+![Speedup over Greedy for every P × T cell; hatched cells are oversubscribed (P × T > 8).](../results/plots/speedup_heatmaps.png)
 
----
+**Regular vs power-law.** On road_usa ColorAtomic is the clear winner. The `perf
+stat` study at `P = 1, T = 8` explains why: it uses the fewest cycles (**15.6 B**, vs
+23.2 B ColorLock and 25.9 B IterSolve) and **2.6× fewer LLC-load-misses** than
+IterSolve (6.3 M vs 16.3 M) — eager checking of a few critical neighbours touches far
+less memory than IterSolve's repeated sweeps, as the paper claims. On
+soc-LiveJournal1 the order flips: **IterSolve wins (355 vs 479 ms)** even though
+ColorAtomic still uses fewer cycles (14.6 B vs 16.2 B) and LLC misses (43 M vs
+58 M). ColorAtomic barely synchronises there (0–2 waits, 3–7 retries per run); the
+gap is **load imbalance** — its static per-thread blocks concentrate the hub
+vertices on a few threads, while IterSolve's `schedule(dynamic, 64)` keeps all eight
+threads busy.
 
-## 6. Results
+**Processes do not help on one laptop.** For every engine and graph the best time is
+at **P = 1**. Extra ranks on an 8-thread machine add exchange rounds and
+communication, not cores; the curves rise once `P × T > 8`. Rounds grow with `P`:
+for ColorAtomic at `T = 1`, road_usa needs 1/2/3/4/5 rounds at P = 1/2/4/8/16 and
+soc-LiveJournal1 1/2/4/7/9, because its hubs put many edges across the cut. Colours
+stay at 5 on road_usa and grow only from 325 to 330 on soc-LiveJournal1.
 
-Machine: Intel Core i5-1135G7, 4 cores / **8 hardware threads** (`nproc = 8`),
-8 MiB L3, 12 GB RAM, Ubuntu 23.04, g++ 12.3 via Open MPI 4.1.4 (full specs:
-`results/raw/README.md`). All values are the **median of the 5 timed runs**;
-speedup is relative to sequential Greedy (`P=1, T=1`): **1092 ms** on road_usa,
-**843 ms** on soc-LiveJournal1. All 690 rows report `valid=1`. Figures are in
-`results/plots/`, regenerated by `python3 scripts/plot.py`.
+**Balancing.** Both balancers cut the class-size RSD to near zero without adding
+colours: road_usa ~94% → 0.0%, soc-LiveJournal1 ~950% → 0.03–0.09%. On
+soc-LiveJournal1 (325 colours) BalColorAtomic scales from 2.85 s at `T = 1` to
+**0.78 s at `T = 8`, 2.1× faster than CLU (1.67 s)**. On road_usa (only 5 colours)
+both balancers get *slower* with threads (CLU 1.1 s at `T = 1`, 3.2 s at `T = 2`):
+all threads hammer the same five size counters. Balancing cost is dominated by
+contention on the shared class-size array, not by the moves.
 
-**6.1 Best configuration and speedup** (`speedup_heatmaps.png`,
-`efficiency_heatmaps.png`). On the regular graph **road_usa**, ColorAtomic is the
-clear winner — **326 ms at P=1, T=8 (3.35x)** — ahead of IterSolve (549 ms, 1.99x,
-at P=2 T=4) and ColorLock (658 ms, 1.66x). This matches **H1**. On the power-law
-**soc-LiveJournal1**, the order flips: **IterSolve wins at 355 ms, P=1 T=8
-(2.38x)**, ahead of ColorAtomic (479 ms, 1.76x), while ColorLock barely beats
-Greedy (829 ms, 1.02x). So **H1 holds only on the regular graph**; Section 7
-explains why.
+## 7. Limitations and future work
 
-**6.2 Processes do not help on one laptop** (`time_vs_workers.png`, **H3**). For
-every engine and dataset the best time is at **P=1** (e.g. ColorAtomic's best is
-326 ms on road_usa and 479 ms on soc-LiveJournal1, both at P=1); adding MPI ranks
-on a single 8-thread machine only adds exchange rounds and communication. The
-`time_vs_workers` curves rise, not fall, once `P x T` passes 8.
+All runs are on one laptop, so high-`P × T` cells measure overhead, not true
+distributed scaling; the scripts run unchanged on a cluster. ColorAtomic needs
+dynamic scheduling to win on power-law graphs. A 1D block partition ignores edge
+cuts; a partitioner such as METIS would cut rounds on soc-LiveJournal1. GCC's libgomp
+is not TSan-annotated, so the stress grid, not TSan, is our authoritative race check.
 
-**6.3 Rounds and colours** (`rounds_colors.png`). Distributed rounds grow with P:
-for ColorAtomic at T=1, road_usa needs **1/2/3/4/5** rounds at P=1/2/4/8/16, while
-soc-LiveJournal1 grows faster, **1/2/4/7/9** — its hubs create far more cut
-conflicts. Colours stay at **5** on road_usa and grow slightly, **325 -> 330**, on
-soc-LiveJournal1 (**H4**: parallelism costs a few extra colours only on the hard
-graph).
+## 8. Conclusion
 
-**6.4 Oversubscription** (**H5**). Every cell with `P x T > 8` is hatched in the
-heatmaps and is slower; those cells are an overhead study (scheduling + extra
-rounds), not scaling.
+The paper's speedup does not need transactional memory: one atomic word per vertex
+with a TENTATIVE/FINAL protocol keeps eager, critical-neighbour validation lock-free
+and deadlock-free on a CPU without TSX. ColorAtomic is the fastest engine on the
+regular road network (3.35× over Greedy, fewest cycles and cache misses), but on a
+power-law graph load balance decides and dynamically scheduled IterSolve wins.
+BalColorAtomic balances classes to near-zero RSD and beats CLU where its counters are
+not contended. The hybrid MPI layer is correct and terminates, but on one
+shared-memory machine `P = 1` is best. All 690 runs produced valid colourings.
 
-**6.5 Balancing** (`balancing_table.png`, `balancing.csv`). Both CLU and
-BalColorAtomic cut the colour-class RSD to near zero at an unchanged colour count:
-road_usa **~94% -> 0.0%**, soc-LiveJournal1 **~900% -> ~0.05%**. Their *timing*,
-however, depends sharply on the dataset — see Section 7.3.
+## References
 
-## 7. Bottleneck and scaling analysis
-
-**7.1 Regular vs power-law (H2).** road_usa (max degree ~9, few cross-rank edges)
-reaches 3.35x and needs only up to 5 rounds. soc-LiveJournal1 is power-law: a few
-hub vertices put many edges across the cut, so rounds climb to 9 at P=16 and the
-threads are poorly balanced, which is why no engine beats ~2.4x and efficiency is
-low. The extra cost is dominated by the *number of rounds* (each a full
-`MPI_Alltoallv` + `Allreduce`), not by the size of a single exchange.
-
-**7.2 Local synchronisation — the A9 perf study** (`perf stat`, P=1,
-`results/perf/`). On **road_usa at T=8, ColorAtomic runs in the fewest cycles
-(15.6 B, vs 23.2 B ColorLock and 25.9 B IterSolve) and with far fewer
-LLC-load-misses (6.3 M, vs IterSolve's 16.3 M — 2.6x fewer)**, at IPC 1.03. This
-supports the paper's claim that eager, critical-neighbour checking is
-cache-friendly: ColorAtomic touches much less memory than IterSolve's
-speculate-all sweeps over the whole frontier. On **soc-LiveJournal1 at T=8,
-IterSolve is faster in wall time (355 vs 479 ms)** even though its cycle and LLC
-counts are higher (16.2 B / 58 M vs ColorAtomic's 14.6 B / 43 M). ColorAtomic
-barely synchronises here (**0-2 waits and 3-7 retries per run**), so the gap is
-**load imbalance**: ColorAtomic keeps the paper's static per-thread blocks
-(`schedule(static)`), and on a power-law graph the hub vertices concentrate on a
-few threads, while IterSolve's `schedule(dynamic, 64)` keeps all eight threads
-busy. Dynamic scheduling for ColorAtomic (our dropped C3 idea) is the obvious next
-step. So the cache advantage carries over to the power-law graph, but the
-wall-time win does not: load balance matters more there.
-
-**7.3 Balancer contention.** The balancing times expose a shared-counter
-bottleneck. On **road_usa the balancers get *slower* with more threads** — CLU
-1.1 s at T=1 but 3.2 s at T=2, BalColorAtomic similar — because road_usa uses only
-**5 colours**, so all threads hammer the same five class-size counters
-(contention and false sharing). On **soc-LiveJournal1 (325 colours) the counters
-are spread out, so balancing instead speeds up** with threads (BalColorAtomic
-2.85 s -> 0.78 s from T=1 to T=8). This is the clearest single illustration in the
-study that the balancing cost is dominated by contention on the shared class-size
-array, not by the moves themselves.
-
-## 8. Limitations and future work  *[R2]*
-
-- **Single machine / oversubscription.** All 128-thread configurations are
-  emulated on one laptop; the high-`P x T` cells measure scheduling and
-  communication overhead, not true parallel scaling. A second platform (a 2-node
-  cluster) would separate the two; the scripts run unchanged there.
-- **ThreadSanitizer under GCC.** GCC's libgomp is not TSan-annotated, so the TSan
-  build reports false positives on OpenMP barriers (it even flags sequential
-  Greedy). The authoritative race check is therefore the empirical stress grid
-  (100 reps on cliques/dense graphs at every `P x T`); a Clang + libarcher
-  toolchain would make the TSan build clean.
-- **1D block partition.** Partitioning is a simple contiguous block, not
-  edge-cut-minimising; a graph partitioner (e.g. METIS) would reduce cut edges and
-  rounds, especially on soc-LiveJournal1 — left as future work to keep the
-  distributed layer explainable.
-- **CLU balancing** cannot move a vertex when every under-full colour is used by a
-  neighbour (e.g. a star's leaves), so it is a weaker baseline than BalColorAtomic
-  by design.
-
----
+1. C. Giannoula, A. Peppas, G. Goumas, N. Koziris. High-performance and balanced
+   parallel graph coloring on multicore platforms. *J. Supercomputing* 79:6373–6421,
+   2023.
+2. E. G. Boman, D. Bozdağ, Ü. Çatalyürek, A. H. Gebremedhin, F. Manne. A scalable
+   parallel graph coloring algorithm for distributed memory computers. *Euro-Par*
+   2005.
+3. T. A. Davis, Y. Hu. The University of Florida Sparse Matrix Collection. *ACM
+   TOMS* 38(1), 2011. https://sparse.tamu.edu
+4. J. Leskovec, A. Krevl. SNAP Datasets: Stanford Large Network Dataset
+   Collection, 2014. https://snap.stanford.edu/data
+5. C. Giannoula. ColorTM source code. https://github.com/cgiannoula/ColorTM
 
 ## Appendix
 
-- Reproduction commands: see `README.md` ("Reproduce the experiments").
-- Raw data: `results/raw/grid.csv` (+ `grid.meta` with the machine and exact
-  commands); figures: `results/plots/`; perf output: `results/perf/`.
-
-## AI assistance disclosure
-
-AI assistance (Claude, Anthropic) was used to help plan the work, draft
-documentation and this report, and write and test code; all algorithms,
-correctness arguments and experiments were reviewed by the authors, and every
-timed number comes from our own runs.
+- **Reproduction:** see `README.md` ("Reproduce the experiments"). Raw data:
+  `results/raw/grid.csv` (690 rows) and `grid.meta`; figures: `results/plots/`;
+  perf output: `results/perf/`.
+- **Tools and libraries:** Open MPI 4.1.4, GCC 12.3 / libgomp (OpenMP), Linux `perf`;
+  plots made with Python (pandas, matplotlib). The authors' ColorTM repository [5]
+  was used only to understand the algorithms; our code is written independently.
+- **AI assistance disclosure:** AI assistance (Claude, Anthropic) was used to help
+  plan the work, draft documentation and this report, and write and test code; all
+  algorithms, correctness arguments and experiments were reviewed by the authors,
+  and every timed number comes from our own runs.
